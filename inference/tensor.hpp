@@ -25,6 +25,21 @@ public:
         return data[index];
     }
 
+    std::span<float> values() {
+        return data;
+    }
+
+    std::span<const float> values() const {
+        return data;
+    }
+
+    std::span<const std::size_t> get_shape() const {
+        return shape;
+    }
+
+    std::size_t size() const {
+        return data.size();
+    }
 private:
     std::vector<std::size_t> shape;
     std::vector<float> data;
