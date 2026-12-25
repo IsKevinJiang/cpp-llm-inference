@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ModelForge LANGUAGES CXX)
+project(CppLLMInference LANGUAGES CXX)
 
 add_library(inference INTERFACE)
 target_include_directories(inference INTERFACE inference)
