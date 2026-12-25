@@ -8,7 +8,7 @@ A C++20 CPU inference engine in development for [ModelForge](https://github.com/
 | --- | --- |
 | [Tensor](inference/tensor.hpp) | Owns contiguous float32 storage, checks row-major indices, and exposes data through non-owning spans. |
 | [RMSNorm](inference/rmsnorm.hpp) | Normalizes each token across its last dimension using learned weights. Supports caller-provided output buffers and in-place execution. |
-| [Matrix multiplication](inference/matmul.hpp) | Work in progress. The current draft does not compute a product. |
+| [Matrix multiplication](inference/matmul.hpp) | Multiplies two row-major float32 matrices into a caller-provided output. The [matmul tests](tests/test_matmul.cpp) cover rectangular products, PyTorch reference values, and input validation. |
 
 ## Build and test
 
