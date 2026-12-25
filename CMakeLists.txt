@@ -20,4 +20,8 @@ if(BUILD_TESTING)
 
     include(GoogleTest)
     gtest_discover_tests(test_tensor)
+
+    add_executable(test_rmsnorm tests/test_rmsnorm.cpp)
+    target_link_libraries(test_rmsnorm PRIVATE inference GTest::gtest_main)
+    gtest_discover_tests(test_rmsnorm)
 endif()
