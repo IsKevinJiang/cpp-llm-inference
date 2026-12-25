@@ -2,13 +2,47 @@
 #include "matmul.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <random>
+
+struct MatmulShape {
+    std::int64_t M, K, N;
+};
+
+constexpr MatmulShape shapes[] = {
+    // Same weight matrix, different token counts.
+    {1, 512, 1536},
+    {16, 512, 1536},
+    {128, 512, 1536},
+    {2048, 512, 1536},
+    // More weights at a fixed token count.
+    {128, 1024, 3072},
+    {128, 2048, 6144},
+    // Square matrices.
+    {512, 512, 512},
+    {1024, 1024, 1024},
+    {2048, 2048, 2048},
+};
+
+static void MatrixSizes(benchmark::internal::Benchmark* bench) {
+    for (const auto& [M, K, N] : shapes) {
+        bench->Args({M, K, N});
+    }
+}
+
+static void BlockedMatrixSizes(benchmark::internal::Benchmark* bench) {
+    for (const auto& [M, K, N] : shapes) {
+        for (int block_size : {8, 16, 32, 64, 128, 256}) {
+            bench->Args({M, K, N, block_size});
+        }
+    }
+}
 
 template <auto multiply, typename... Args>
 static void BM_Matmul(benchmark::State& state, Args... args) {
-    constexpr std::size_t M = 128;
-    constexpr std::size_t K = 512;
-    constexpr std::size_t N = 1536;
+    const auto M = static_cast<std::size_t>(state.range(0));
+    const auto K = static_cast<std::size_t>(state.range(1));
+    const auto N = static_cast<std::size_t>(state.range(2));
 
     Tensor A({M, K});
     Tensor B({K, N});
@@ -35,10 +69,16 @@ static void BM_Matmul(benchmark::State& state, Args... args) {
 }
 
 static void BM_MatmulBlocked(benchmark::State& state) {
-    const auto block_size = static_cast<std::size_t>(state.range(0));
+    const auto block_size = static_cast<std::size_t>(state.range(3));
     BM_Matmul<matmul_blocked>(state, block_size);
 }
 
-BENCHMARK_TEMPLATE(BM_Matmul, matmul)->UseRealTime()->Unit(benchmark::kMillisecond);
-BENCHMARK_TEMPLATE(BM_Matmul, matmul_ikj)->UseRealTime()->Unit(benchmark::kMillisecond);
-BENCHMARK(BM_MatmulBlocked)->RangeMultiplier(2)->Range(8, 256)->UseRealTime()->Unit(benchmark::kMillisecond);
+BENCHMARK_TEMPLATE(BM_Matmul, matmul)
+    ->Apply(MatrixSizes)->ArgNames({"M", "K", "N"})
+    ->UseRealTime()->Unit(benchmark::kMillisecond);
+BENCHMARK_TEMPLATE(BM_Matmul, matmul_ikj)
+    ->Apply(MatrixSizes)->ArgNames({"M", "K", "N"})
+    ->UseRealTime()->Unit(benchmark::kMillisecond);
+BENCHMARK(BM_MatmulBlocked)
+    ->Apply(BlockedMatrixSizes)->ArgNames({"M", "K", "N", "block"})
+    ->UseRealTime()->Unit(benchmark::kMillisecond);
