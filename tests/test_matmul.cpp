@@ -42,8 +42,16 @@ protected:
     }
 };
 
-INSTANTIATE_TEST_SUITE_P(LoopOrder, MatmulTest, ::testing::Values(matmul, matmul_ikj),
-                         [](const auto& info) { return info.param == matmul ? "IJK" : "IKJ"; });
+void multiply_blocked(const Tensor& a, const Tensor& b, Tensor& output) {
+    matmul_blocked(a, b, output);
+}
+
+INSTANTIATE_TEST_SUITE_P(LoopOrder, MatmulTest, ::testing::Values(matmul, matmul_ikj, multiply_blocked),
+                         [](const auto& info) {
+                             if (info.param == matmul) return "IJK";
+                             if (info.param == matmul_ikj) return "IKJ";
+                             return "BlockedIKJ";
+                         });
 
 TEST_P(MatmulTest, MultipliesRectangularMatricesWithMoreColumnsThanInnerTerms) {
     // All three dimensions differ so swapping any two loop bounds is visible.
@@ -296,6 +304,36 @@ TEST_P(MatmulTest, ChecksInnerDimensionsEvenWithNoOutputRows) {
     Tensor output({0, 4});
 
     expect_rejected(Tensor({0, 3}), Tensor({2, 4}), output);
+}
+
+TEST(MatmulBlocked, HandlesPartialTilesAndReusedOutput) {
+    Tensor a({35, 37});
+    Tensor b({37, 41});
+    Tensor expected({35, 41});
+    Tensor output({35, 41});
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        a.values()[i] = static_cast<int>(i % 11) - 5;
+    }
+    for (std::size_t i = 0; i < b.size(); ++i) {
+        b.values()[i] = static_cast<int>(i % 7) - 3;
+    }
+
+    matmul(a, b, expected);
+    for (std::size_t block_size : {1, 3, 8, 16, 32, 64, 128, 256}) {
+        SCOPED_TRACE(block_size);
+        std::ranges::fill(output.values(), 42.0f);
+        matmul_blocked(a, b, output, block_size);
+        EXPECT_TRUE(std::ranges::equal(output.values(), expected.values()));
+    }
+}
+
+TEST(MatmulBlocked, RejectsZeroBlockSizeBeforeWriting) {
+    const Tensor a({2, 3});
+    const Tensor b({3, 2});
+    auto output = matrix(2, 2, {1, 2, 3, 4});
+
+    EXPECT_THROW(matmul_blocked(a, b, output, 0), std::invalid_argument);
+    expect_values(output, {1, 2, 3, 4});
 }
 
 }  // namespace

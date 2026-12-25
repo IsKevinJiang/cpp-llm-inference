@@ -4,8 +4,8 @@
 #include <cstddef>
 #include <random>
 
-template <auto multiply>
-static void BM_Matmul(benchmark::State& state) {
+template <auto multiply, typename... Args>
+static void BM_Matmul(benchmark::State& state, Args... args) {
     constexpr std::size_t M = 128;
     constexpr std::size_t K = 512;
     constexpr std::size_t N = 1536;
@@ -29,10 +29,16 @@ static void BM_Matmul(benchmark::State& state) {
 
     // Google Benchmark times only this loop.
     for (auto _ : state) {
-        multiply(A, B, output);
+        multiply(A, B, output, args...);
         benchmark::ClobberMemory();
     }
 }
 
+static void BM_MatmulBlocked(benchmark::State& state) {
+    const auto block_size = static_cast<std::size_t>(state.range(0));
+    BM_Matmul<matmul_blocked>(state, block_size);
+}
+
 BENCHMARK_TEMPLATE(BM_Matmul, matmul)->UseRealTime()->Unit(benchmark::kMillisecond);
 BENCHMARK_TEMPLATE(BM_Matmul, matmul_ikj)->UseRealTime()->Unit(benchmark::kMillisecond);
+BENCHMARK(BM_MatmulBlocked)->RangeMultiplier(2)->Range(8, 256)->UseRealTime()->Unit(benchmark::kMillisecond);

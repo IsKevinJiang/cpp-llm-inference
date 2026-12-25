@@ -75,3 +75,38 @@ inline void matmul_ikj(const Tensor& A, const Tensor& B, Tensor& output) {
         }
     }
 }
+
+inline void matmul_blocked(const Tensor& A, const Tensor& B, Tensor& output, std::size_t block_size = 32) {
+    const auto [M, K, N] = matmul_detail::validate(A, B, output);
+    if (block_size == 0) {
+        throw std::invalid_argument("matmul block size must be positive");
+    }
+
+    const auto a = A.values();
+    const auto b = B.values();
+    auto out = output.values();
+
+    std::ranges::fill(out, 0.0f);
+    if (out.empty() || K == 0) {
+        return;
+    }
+
+    for (std::size_t ii = 0; ii < M; ii += block_size) {
+        const std::size_t i_end = std::min(ii + block_size, M);
+        for (std::size_t kk = 0; kk < K; kk += block_size) {
+            const std::size_t k_end = std::min(kk + block_size, K);
+            for (std::size_t jj = 0; jj < N; jj += block_size) {
+                const std::size_t j_end = std::min(jj + block_size, N);
+
+                for (std::size_t i = ii; i < i_end; ++i) {
+                    for (std::size_t k = kk; k < k_end; ++k) {
+                        const float a_ik = a[i * K + k];
+                        for (std::size_t j = jj; j < j_end; ++j) {
+                            out[i * N + j] += a_ik * b[k * N + j];
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
