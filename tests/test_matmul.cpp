@@ -28,7 +28,24 @@ void expect_values(const Tensor& result, std::initializer_list<float> expected) 
     }
 }
 
-TEST(Matmul, MultipliesRectangularMatricesWithMoreColumnsThanInnerTerms) {
+using MatmulFunction = void (*)(const Tensor&, const Tensor&, Tensor&);
+
+class MatmulTest : public ::testing::TestWithParam<MatmulFunction> {
+protected:
+    const MatmulFunction multiply = GetParam();
+
+    void expect_rejected(const Tensor& a, const Tensor& b, Tensor& output) {
+        const Tensor before = output;
+        EXPECT_THROW(multiply(a, b, output), std::invalid_argument);
+        EXPECT_TRUE(std::ranges::equal(output.get_shape(), before.get_shape()));
+        EXPECT_TRUE(std::ranges::equal(output.values(), before.values()));
+    }
+};
+
+INSTANTIATE_TEST_SUITE_P(LoopOrder, MatmulTest, ::testing::Values(matmul, matmul_ikj),
+                         [](const auto& info) { return info.param == matmul ? "IJK" : "IKJ"; });
+
+TEST_P(MatmulTest, MultipliesRectangularMatricesWithMoreColumnsThanInnerTerms) {
     // All three dimensions differ so swapping any two loop bounds is visible.
     const auto a = matrix(2, 3, {1, 2, 3,
                                 4, 5, 6});
@@ -37,13 +54,13 @@ TEST(Matmul, MultipliesRectangularMatricesWithMoreColumnsThanInnerTerms) {
                                 9, 10, 11, 12});
     Tensor output({2, 4});
 
-    matmul(a, b, output);
+    multiply(a, b, output);
 
     expect_values(output, {38, 44,  50,  56,
                            83, 98, 113, 128});
 }
 
-TEST(Matmul, MatchesPyTorchForSignedFractionalInputs) {
+TEST_P(MatmulTest, MatchesPyTorchForSignedFractionalInputs) {
     const auto a = matrix(3, 5, {0.1f,   -2, 3.25f, 0.125f, -0.3f,
                                 2.75f, 1.1f, -0.5f,      0,  1.2f,
                                 -1.5f, 0.4f,     2,  -3.2f,  0.5f});
@@ -54,7 +71,7 @@ TEST(Matmul, MatchesPyTorchForSignedFractionalInputs) {
                                  0.5f,   3.1f});
     Tensor output({3, 2});
 
-    matmul(a, b, output);
+    multiply(a, b, output);
 
     // CPU float32 reference from torch.mm(a, b). Reduction order can vary.
     const float expected[] = {-7.6624999f,  3.45250034f,
@@ -66,106 +83,106 @@ TEST(Matmul, MatchesPyTorchForSignedFractionalInputs) {
     }
 }
 
-TEST(Matmul, MultipliesOneByOneMatrices) {
+TEST_P(MatmulTest, MultipliesOneByOneMatrices) {
     Tensor output({1, 1});
 
-    matmul(matrix(1, 1, {-3}), matrix(1, 1, {0.5f}), output);
+    multiply(matrix(1, 1, {-3}), matrix(1, 1, {0.5f}), output);
 
     expect_values(output, {-1.5f});
 }
 
-TEST(Matmul, ComputesDotProduct) {
+TEST_P(MatmulTest, ComputesDotProduct) {
     const auto row = matrix(1, 3, {2, -1, 4});
     const auto column = matrix(3, 1, {3, 2, -2});
     Tensor output({1, 1});
 
-    matmul(row, column, output);
+    multiply(row, column, output);
 
     expect_values(output, {-4});
 }
 
-TEST(Matmul, ComputesOuterProduct) {
+TEST_P(MatmulTest, ComputesOuterProduct) {
     const auto column = matrix(2, 1, {2, -3});
     const auto row = matrix(1, 3, {4, 0, -1});
     Tensor output({2, 3});
 
-    matmul(column, row, output);
+    multiply(column, row, output);
 
     expect_values(output, {8, 0, -2, -12, 0, 3});
 }
 
-TEST(Matmul, ProjectsOneTokenAcrossMultipleColumns) {
+TEST_P(MatmulTest, ProjectsOneTokenAcrossMultipleColumns) {
     const auto token = matrix(1, 3, {1, -2, 3});
     const auto weights = matrix(3, 2, {2, 1, -1, 0, 4, 2});
     Tensor output({1, 2});
 
-    matmul(token, weights, output);
+    multiply(token, weights, output);
 
     expect_values(output, {16, 7});
 }
 
-TEST(Matmul, ComputesOneDotProductPerRowForColumnVector) {
+TEST_P(MatmulTest, ComputesOneDotProductPerRowForColumnVector) {
     const auto a = matrix(3, 2, {1, 2, 3, 4, 5, 6});
     const auto column = matrix(2, 1, {2, -1});
     Tensor output({3, 1});
 
-    matmul(a, column, output);
+    multiply(a, column, output);
 
     expect_values(output, {0, 2, 4});
 }
 
-TEST(Matmul, IdentityWorksOnEitherSideOfRectangularMatrix) {
+TEST_P(MatmulTest, IdentityWorksOnEitherSideOfRectangularMatrix) {
     const auto a = matrix(2, 3, {1, -2, 3, 4, 0, 6});
     const auto left = matrix(2, 2, {1, 0, 0, 1});
     const auto right = matrix(3, 3, {1, 0, 0, 0, 1, 0, 0, 0, 1});
     Tensor output({2, 3});
 
-    matmul(left, a, output);
+    multiply(left, a, output);
     expect_values(output, {1, -2, 3, 4, 0, 6});
 
     std::ranges::fill(output.values(), 99.0f);
-    matmul(a, right, output);
+    multiply(a, right, output);
     expect_values(output, {1, -2, 3, 4, 0, 6});
 }
 
-TEST(Matmul, OverwritesReusedOutputAndPreservesInputs) {
+TEST_P(MatmulTest, OverwritesReusedOutputAndPreservesInputs) {
     const auto a = matrix(2, 2, {1, 2, 3, 4});
     const auto b = matrix(2, 2, {0, 1, -1, 0});
     Tensor output({2, 2});
 
-    matmul(a, b, output);
+    multiply(a, b, output);
     expect_values(output, {-2, 1, -4, 3});
-    matmul(b, a, output);
+    multiply(b, a, output);
     expect_values(output, {3, 4, -1, -2});
 
     expect_values(a, {1, 2, 3, 4});
     expect_values(b, {0, 1, -1, 0});
 }
 
-TEST(Matmul, ZeroMatrixClearsPreviousOutputOnEitherSide) {
+TEST_P(MatmulTest, ZeroMatrixClearsPreviousOutputOnEitherSide) {
     const auto a = matrix(2, 2, {1, -1, 3, 4});
     const Tensor zero({2, 2});
     Tensor output({2, 2});
 
     std::ranges::fill(output.values(), 42.0f);
-    matmul(zero, a, output);
+    multiply(zero, a, output);
     expect_values(output, {0, 0, 0, 0});
 
     std::ranges::fill(output.values(), 42.0f);
-    matmul(a, zero, output);
+    multiply(a, zero, output);
     expect_values(output, {0, 0, 0, 0});
 }
 
-TEST(Matmul, AllowsSameTensorAsBothInputs) {
+TEST_P(MatmulTest, AllowsSameTensorAsBothInputs) {
     const auto a = matrix(2, 2, {1, 2, 3, 4});
     Tensor output({2, 2});
 
-    matmul(a, a, output);
+    multiply(a, a, output);
 
     expect_values(output, {7, 10, 15, 22});
 }
 
-TEST(Matmul, ProjectsTwoTokensFrom512To1536Features) {
+TEST_P(MatmulTest, ProjectsTwoTokensFrom512To1536Features) {
     constexpr std::size_t hidden = 512;
     constexpr std::size_t features = 1536;
     Tensor tokens({2, hidden});
@@ -180,7 +197,7 @@ TEST(Matmul, ProjectsTwoTokensFrom512To1536Features) {
         weights.values()[(hidden - 1) * features + j] = static_cast<float>(features - j);
     }
 
-    matmul(tokens, weights, output);
+    multiply(tokens, weights, output);
 
     for (std::size_t j = 0; j < features; ++j) {
         ASSERT_FLOAT_EQ(output.values()[j], static_cast<float>(j + 1)) << "Column " << j;
@@ -188,39 +205,32 @@ TEST(Matmul, ProjectsTwoTokensFrom512To1536Features) {
     }
 }
 
-TEST(MatmulEmpty, ZeroInnerDimensionWritesZeroForEveryDotProduct) {
+TEST_P(MatmulTest, ZeroInnerDimensionWritesZeroForEveryDotProduct) {
     const Tensor a({2, 0});
     const Tensor b({0, 3});
     Tensor output({2, 3});
     std::ranges::fill(output.values(), 42.0f);
 
-    matmul(a, b, output);
+    multiply(a, b, output);
 
     expect_values(output, {0, 0, 0, 0, 0, 0});
 }
 
-TEST(MatmulEmpty, ZeroRowsProducesEmptyOutput) {
+TEST_P(MatmulTest, ZeroRowsProducesEmptyOutput) {
     Tensor output({0, 4});
 
-    EXPECT_NO_THROW(matmul(Tensor({0, 3}), Tensor({3, 4}), output));
+    EXPECT_NO_THROW(multiply(Tensor({0, 3}), Tensor({3, 4}), output));
     EXPECT_TRUE(output.values().empty());
 }
 
-TEST(MatmulEmpty, ZeroColumnsProducesEmptyOutput) {
+TEST_P(MatmulTest, ZeroColumnsProducesEmptyOutput) {
     Tensor output({2, 0});
 
-    EXPECT_NO_THROW(matmul(Tensor({2, 3}), Tensor({3, 0}), output));
+    EXPECT_NO_THROW(multiply(Tensor({2, 3}), Tensor({3, 0}), output));
     EXPECT_TRUE(output.values().empty());
 }
 
-void expect_rejected(const Tensor& a, const Tensor& b, Tensor& output) {
-    const Tensor before = output;
-    EXPECT_THROW(matmul(a, b, output), std::invalid_argument);
-    EXPECT_TRUE(std::ranges::equal(output.get_shape(), before.get_shape()));
-    EXPECT_TRUE(std::ranges::equal(output.values(), before.values()));
-}
-
-TEST(MatmulValidation, RejectsNonMatrixLeftInput) {
+TEST_P(MatmulTest, RejectsNonMatrixLeftInput) {
     const Tensor b({3, 4});
     Tensor output({2, 4});
     std::ranges::fill(output.values(), 7.0f);
@@ -230,7 +240,7 @@ TEST(MatmulValidation, RejectsNonMatrixLeftInput) {
     expect_rejected(Tensor({2, 3, 1}), b, output);
 }
 
-TEST(MatmulValidation, RejectsNonMatrixRightInput) {
+TEST_P(MatmulTest, RejectsNonMatrixRightInput) {
     const Tensor a({2, 3});
     Tensor output({2, 4});
     std::ranges::fill(output.values(), 7.0f);
@@ -240,7 +250,7 @@ TEST(MatmulValidation, RejectsNonMatrixRightInput) {
     expect_rejected(a, Tensor({3, 4, 1}), output);
 }
 
-TEST(MatmulValidation, RejectsNonMatrixOutput) {
+TEST_P(MatmulTest, RejectsNonMatrixOutput) {
     const Tensor a({2, 3});
     const Tensor b({3, 4});
     Tensor scalar({});
@@ -252,7 +262,7 @@ TEST(MatmulValidation, RejectsNonMatrixOutput) {
     expect_rejected(a, b, rankThree);
 }
 
-TEST(MatmulValidation, RejectsMismatchedInnerDimensions) {
+TEST_P(MatmulTest, RejectsMismatchedInnerDimensions) {
     const Tensor a({2, 3});
     Tensor output({2, 4});
     std::ranges::fill(output.values(), 7.0f);
@@ -261,7 +271,7 @@ TEST(MatmulValidation, RejectsMismatchedInnerDimensions) {
     expect_rejected(a, Tensor({4, 4}), output);
 }
 
-TEST(MatmulValidation, RejectsWrongOutputShapeEvenWithSameElementCount) {
+TEST_P(MatmulTest, RejectsWrongOutputShapeEvenWithSameElementCount) {
     const Tensor a({2, 3});
     const Tensor b({3, 4});
     Tensor wrongRows({3, 4});
@@ -273,7 +283,7 @@ TEST(MatmulValidation, RejectsWrongOutputShapeEvenWithSameElementCount) {
     expect_rejected(a, b, transposed);
 }
 
-TEST(MatmulValidation, RejectsOutputAliasingEitherInputBeforeWriting) {
+TEST_P(MatmulTest, RejectsOutputAliasingEitherInputBeforeWriting) {
     auto a = matrix(2, 2, {1, 2, 3, 4});
     auto b = matrix(2, 2, {5, 6, 7, 8});
 
@@ -282,7 +292,7 @@ TEST(MatmulValidation, RejectsOutputAliasingEitherInputBeforeWriting) {
     expect_rejected(a, a, a);
 }
 
-TEST(MatmulValidation, ChecksInnerDimensionsEvenWithNoOutputRows) {
+TEST_P(MatmulTest, ChecksInnerDimensionsEvenWithNoOutputRows) {
     Tensor output({0, 4});
 
     expect_rejected(Tensor({0, 3}), Tensor({2, 4}), output);

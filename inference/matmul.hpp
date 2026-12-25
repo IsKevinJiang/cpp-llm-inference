@@ -1,10 +1,18 @@
 #pragma once
 
-#include <tensor.hpp>
-#include <stdexcept>
-#include <cstddef>
+#include "tensor.hpp"
 
-inline void matmul(const Tensor& A, const Tensor& B, Tensor& output) {
+#include <algorithm>
+#include <cstddef>
+#include <stdexcept>
+
+namespace matmul_detail {
+
+struct Dimensions {
+    std::size_t M, K, N;
+};
+
+inline Dimensions validate(const Tensor& A, const Tensor& B, const Tensor& output) {
     const auto A_shape = A.get_shape();
     const auto B_shape = B.get_shape();
     const auto output_shape = output.get_shape();
@@ -27,6 +35,13 @@ inline void matmul(const Tensor& A, const Tensor& B, Tensor& output) {
         throw std::invalid_argument("matmul output must be a separate tensor from both inputs");
     }
 
+    return {M, K, N};
+}
+
+}  // namespace matmul_detail
+
+inline void matmul(const Tensor& A, const Tensor& B, Tensor& output) {
+    const auto [M, K, N] = matmul_detail::validate(A, B, output);
     auto a = A.values();
     auto b = B.values();
     auto out = output.values();
@@ -40,6 +55,23 @@ inline void matmul(const Tensor& A, const Tensor& B, Tensor& output) {
             }
 
             out[i * N + j] = curr;
+        }
+    }
+}
+
+inline void matmul_ikj(const Tensor& A, const Tensor& B, Tensor& output) {
+    const auto [M, K, N] = matmul_detail::validate(A, B, output);
+    const auto a = A.values();
+    const auto b = B.values();
+    auto out = output.values();
+
+    std::ranges::fill(out, 0.0f);
+    for (std::size_t i = 0; i < M; ++i) {
+        for (std::size_t k = 0; k < K; ++k) {
+            const float a_ik = a[i * K + k];
+            for (std::size_t j = 0; j < N; ++j) {
+                out[i * N + j] += a_ik * b[k * N + j];
+            }
         }
     }
 }
