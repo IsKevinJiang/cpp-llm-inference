@@ -1,10 +1,12 @@
 #pragma once
 
 #include "mapped_file.hpp"
+#include "tensor_view.hpp"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -169,5 +171,25 @@ public:
             tensors_.emplace(name, std::move(tensor_metadata));
         }
         validate_layout(data_size);
+    }
+
+    TensorView get_tensor(const std::string& name) const {
+        static_assert(std::endian::native == std::endian::little && std::numeric_limits<float>::is_iec559, "Mapped F32 weights require little-endian IEEE 754 floats");
+
+        const auto& metadata = tensors_.at(name);
+        const std::size_t absolute_offset = data_offset_ + metadata.begin_offset;
+        const std::size_t byte_count = metadata.end_offset - metadata.begin_offset;
+        const auto tensor_bytes = file_.bytes().subspan(absolute_offset, byte_count);
+        if (tensor_bytes.empty()) {
+            return TensorView(metadata.shape, {});
+        }
+
+        if (reinterpret_cast<std::uintptr_t>(tensor_bytes.data()) % alignof(float) != 0) {
+            throw std::runtime_error("Unaligned F32 data for tensor '" + name + "'");
+        }
+
+        const auto* data = reinterpret_cast<const float*>(tensor_bytes.data());
+        const std::span<const float> values(data, byte_count / sizeof(float));
+        return TensorView(metadata.shape, values);
     }
 };

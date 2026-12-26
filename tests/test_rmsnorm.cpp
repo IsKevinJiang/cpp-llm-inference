@@ -254,4 +254,42 @@ TEST(RMSNormValidation, RejectsInvalidEpsilonEvenWhenThereAreNoRows) {
     }
 }
 
+TEST(RMSNormViews, SupportsInPlaceInputWithBorrowedWeights) {
+    Tensor input({2, 2});
+    const float values[] = {1, -1, 1, 1};
+    const float weights[] = {2, -4};
+    const std::size_t shape[] = {2};
+    std::ranges::copy(values, input.values().begin());
+    const TensorView tokens(input.get_shape(), input.values());
+    const TensorView scale(shape, weights);
+
+    rmsnorm(tokens, scale, input, 3.0f);
+
+    const float expected[] = {1, 2, 1, -2};
+    expect_close(input.values(), expected);
+}
+
+TEST(RMSNormViews, RejectsOutputOverlappingWeightsReusedByLaterRows) {
+    const Tensor input({2, 2});
+    Tensor output({2, 2});
+    std::ranges::fill(output.values(), 9.0f);
+    const std::size_t shape[] = {2};
+    const TensorView scale(shape, output.values().first(2));
+
+    EXPECT_THROW(rmsnorm(input, scale, output), std::invalid_argument);
+    EXPECT_EQ(std::ranges::count(output.values(), 9.0f), 4);
+}
+
+TEST(RMSNormViews, RejectsInconsistentInputAndWeightShapes) {
+    const Tensor input({2, 2});
+    const Tensor weights({2});
+    Tensor output({2, 2});
+    const TensorView short_input(input.get_shape(), input.values().first(3));
+    const std::size_t wrong_shape[] = {3};
+    const TensorView wrong_scale(wrong_shape, weights.values());
+
+    EXPECT_THROW(rmsnorm(short_input, weights, output), std::invalid_argument);
+    EXPECT_THROW(rmsnorm(input, wrong_scale, output), std::invalid_argument);
+}
+
 }  // namespace

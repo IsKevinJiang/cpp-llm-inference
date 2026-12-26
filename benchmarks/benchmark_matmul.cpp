@@ -70,13 +70,15 @@ static void BM_Matmul(benchmark::State& state, Args... args) {
 
 static void BM_MatmulBlocked(benchmark::State& state) {
     const auto block_size = static_cast<std::size_t>(state.range(3));
-    BM_Matmul<matmul_blocked>(state, block_size);
+    BM_Matmul<matmul_blocked<Tensor, Tensor>>(state, block_size);
 }
 
-BENCHMARK_TEMPLATE(BM_Matmul, matmul)
+BENCHMARK_TEMPLATE(BM_Matmul, matmul<Tensor, Tensor>)
+    ->Name("BM_Matmul<matmul>")
     ->Apply(MatrixSizes)->ArgNames({"M", "K", "N"})
     ->UseRealTime()->Unit(benchmark::kMillisecond);
-BENCHMARK_TEMPLATE(BM_Matmul, matmul_ikj)
+BENCHMARK_TEMPLATE(BM_Matmul, matmul_ikj<Tensor, Tensor>)
+    ->Name("BM_Matmul<matmul_ikj>")
     ->Apply(MatrixSizes)->ArgNames({"M", "K", "N"})
     ->UseRealTime()->Unit(benchmark::kMillisecond);
 BENCHMARK(BM_MatmulBlocked)

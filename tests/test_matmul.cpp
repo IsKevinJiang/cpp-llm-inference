@@ -46,10 +46,13 @@ void multiply_blocked(const Tensor& a, const Tensor& b, Tensor& output) {
     matmul_blocked(a, b, output);
 }
 
-INSTANTIATE_TEST_SUITE_P(LoopOrder, MatmulTest, ::testing::Values(matmul, matmul_ikj, multiply_blocked),
+constexpr MatmulFunction ijk = matmul;
+constexpr MatmulFunction ikj = matmul_ikj;
+
+INSTANTIATE_TEST_SUITE_P(LoopOrder, MatmulTest, ::testing::Values(ijk, ikj, multiply_blocked),
                          [](const auto& info) {
-                             if (info.param == matmul) return "IJK";
-                             if (info.param == matmul_ikj) return "IKJ";
+                             if (info.param == ijk) return "IJK";
+                             if (info.param == ikj) return "IKJ";
                              return "BlockedIKJ";
                          });
 
@@ -334,6 +337,43 @@ TEST(MatmulBlocked, RejectsZeroBlockSizeBeforeWriting) {
 
     EXPECT_THROW(matmul_blocked(a, b, output, 0), std::invalid_argument);
     expect_values(output, {1, 2, 3, 4});
+}
+
+TEST(MatmulViews, SupportsTwoViewsAndMixedInputs) {
+    const auto a = matrix(2, 3, {1, 2, 3, 4, 5, 6});
+    const auto b = matrix(3, 2, {2, 0, 0, 1, -1, 3});
+    const TensorView left(a.get_shape(), a.values());
+    const TensorView right(b.get_shape(), b.values());
+    Tensor out({2, 2});
+
+    matmul(left, right, out);
+    expect_values(out, {-1, 11, 2, 23});
+    matmul_ikj(left, b, out);
+    expect_values(out, {-1, 11, 2, 23});
+    matmul_blocked(left, right, out, 2);
+    expect_values(out, {-1, 11, 2, 23});
+}
+
+TEST(MatmulViews, RejectsPartialOverlapBeforeClearingOutput) {
+    const auto a = matrix(2, 1, {2, 3});
+    auto out = matrix(2, 2, {1, 2, 3, 4});
+    const std::size_t shape[] = {1, 2};
+    const TensorView weights(shape, out.values().subspan(1, 2));
+
+    EXPECT_THROW(matmul(a, weights, out), std::invalid_argument);
+    EXPECT_THROW(matmul_ikj(a, weights, out), std::invalid_argument);
+    EXPECT_THROW(matmul_blocked(a, weights, out), std::invalid_argument);
+    expect_values(out, {1, 2, 3, 4});
+}
+
+TEST(MatmulViews, RejectsShortInputStorageOnEitherSide) {
+    const auto a = matrix(2, 2, {1, 2, 3, 4});
+    const TensorView short_view(a.get_shape(), a.values().first(3));
+    auto out = matrix(2, 2, {7, 7, 7, 7});
+
+    EXPECT_THROW(matmul(short_view, a, out), std::invalid_argument);
+    EXPECT_THROW(matmul_ikj(a, short_view, out), std::invalid_argument);
+    expect_values(out, {7, 7, 7, 7});
 }
 
 }  // namespace
