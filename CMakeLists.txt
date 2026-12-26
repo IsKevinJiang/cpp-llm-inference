@@ -30,6 +30,10 @@ if(BUILD_TESTING)
     add_executable(test_matmul tests/test_matmul.cpp)
     target_link_libraries(test_matmul PRIVATE inference GTest::gtest_main)
     gtest_discover_tests(test_matmul)
+
+    add_executable(test_mapped_file tests/test_mapped_file.cpp)
+    target_link_libraries(test_mapped_file PRIVATE inference GTest::gtest_main)
+    gtest_discover_tests(test_mapped_file)
 endif()
 
 if(BUILD_BENCHMARKS)
