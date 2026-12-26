@@ -1,12 +1,26 @@
 cmake_minimum_required(VERSION 3.20)
 project(CppLLMInference LANGUAGES CXX)
 
+include(FetchContent)
+
+# Use extraction time for downloaded files on CMake 3.24 and newer.
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+
+FetchContent_Declare(
+    nlohmann_json
+    URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
+    URL_HASH SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa
+)
+FetchContent_MakeAvailable(nlohmann_json)
+
 add_library(inference INTERFACE)
 target_include_directories(inference INTERFACE inference)
 target_compile_features(inference INTERFACE cxx_std_20)
+target_link_libraries(inference INTERFACE nlohmann_json::nlohmann_json)
 
 include(CTest)
-include(FetchContent)
 option(BUILD_BENCHMARKS "Build inference benchmarks" OFF)
 
 if(BUILD_TESTING)
@@ -34,6 +48,10 @@ if(BUILD_TESTING)
     add_executable(test_mapped_file tests/test_mapped_file.cpp)
     target_link_libraries(test_mapped_file PRIVATE inference GTest::gtest_main)
     gtest_discover_tests(test_mapped_file)
+
+    add_executable(test_safetensors tests/test_safetensors.cpp)
+    target_link_libraries(test_safetensors PRIVATE inference GTest::gtest_main)
+    gtest_discover_tests(test_safetensors)
 endif()
 
 if(BUILD_BENCHMARKS)
