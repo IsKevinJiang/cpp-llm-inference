@@ -49,6 +49,10 @@ if(BUILD_TESTING)
     target_link_libraries(test_matmul PRIVATE inference GTest::gtest_main)
     gtest_discover_tests(test_matmul)
 
+    add_executable(test_linear tests/test_linear.cpp)
+    target_link_libraries(test_linear PRIVATE inference GTest::gtest_main)
+    gtest_discover_tests(test_linear)
+
     add_executable(test_mapped_file tests/test_mapped_file.cpp)
     target_link_libraries(test_mapped_file PRIVATE inference GTest::gtest_main)
     gtest_discover_tests(test_mapped_file)
