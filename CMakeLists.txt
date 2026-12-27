@@ -65,6 +65,10 @@ if(BUILD_TESTING)
     target_link_libraries(test_expert PRIVATE inference GTest::gtest_main)
     gtest_discover_tests(test_expert)
 
+    add_executable(test_router tests/test_router.cpp)
+    target_link_libraries(test_router PRIVATE inference GTest::gtest_main)
+    gtest_discover_tests(test_router)
+
     add_executable(test_mapped_file tests/test_mapped_file.cpp)
     target_link_libraries(test_mapped_file PRIVATE inference GTest::gtest_main)
     gtest_discover_tests(test_mapped_file)
