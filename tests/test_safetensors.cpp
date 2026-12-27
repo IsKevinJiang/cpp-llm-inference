@@ -1,5 +1,6 @@
 #include "safetensors.hpp"
 
+#include "embedding.hpp"
 #include "matmul.hpp"
 #include "rmsnorm.hpp"
 
@@ -116,6 +117,20 @@ TEST_F(SafeTensorsTest, RejectsUnalignedFloatView) {
     write_floats({{"weight", f32({1}, 0, 4)}}, value, true);
     const SafeTensorsFile file(path);
     EXPECT_THROW(file.get_tensor("weight"), std::runtime_error);
+}
+
+TEST_F(SafeTensorsTest, EmbeddingOutputSurvivesUnmappingTheWeights) {
+    const float payload[] = {42, 1, 2, 3, 4, 5, 6};
+    write_floats({{"scalar", f32({}, 0, 4)}, {"embed.weight", f32({3, 2}, 4, 28)}}, payload);
+    const std::int32_t ids[] = {2, 0, 2, 1};
+    Tensor output({4, 2});
+    {
+        const SafeTensorsFile file(path);
+        embedding(ids, file.get_tensor("embed.weight"), output);
+    }
+
+    const float expected[] = {5, 6, 1, 2, 5, 6, 3, 4};
+    EXPECT_TRUE(std::ranges::equal(output.values(), expected));
 }
 
 TEST_F(SafeTensorsTest, RunsRmsNormThenAllMatmulKernelsWithMappedWeights) {
