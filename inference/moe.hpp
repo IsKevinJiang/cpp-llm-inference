@@ -100,14 +100,10 @@ inline void validate(const TensorInput auto& input, const MoEWeights& weights,
 
 }
 
-inline void moe_forward(const TensorInput auto& input, const MoEWeights& weights,
-                        MoEWorkspace& workspace, TensorOutput auto& output) {
+inline void moe_forward(const TensorInput auto& input, const MoEWeights& weights, MoEWorkspace& workspace, TensorOutput auto& output) {
     moe_detail::validate(input, weights, workspace, output);
-
     route(input, weights.router_weights, weights.expert_bias, workspace.logits, workspace.routing);
-
     build_dispatch_plan(workspace.routing, workspace.dispatch);
-
     expert_forward(input, weights.shared_expert, workspace.expert, output);
 
     for (std::size_t id = 0; id < weights.routed_experts.size(); ++id) {
@@ -116,11 +112,8 @@ inline void moe_forward(const TensorInput auto& input, const MoEWeights& weights
         }
 
         const auto tokens = gather_tokens(input, id, workspace.dispatch);
-
         MutableTensorView result(tokens.get_shape(), workspace.expert_output.values().first(tokens.size()));
-
         expert_forward(tokens, weights.routed_experts[id], workspace.expert, result);
-
         weighted_scatter_add(result, id, workspace.dispatch, output);
     }
 }
