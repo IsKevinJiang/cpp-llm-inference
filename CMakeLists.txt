@@ -73,6 +73,10 @@ if(BUILD_TESTING)
     target_link_libraries(test_dispatch PRIVATE inference GTest::gtest_main)
     gtest_discover_tests(test_dispatch)
 
+    add_executable(test_moe tests/test_moe.cpp)
+    target_link_libraries(test_moe PRIVATE inference GTest::gtest_main)
+    gtest_discover_tests(test_moe)
+
     add_executable(test_mapped_file tests/test_mapped_file.cpp)
     target_link_libraries(test_mapped_file PRIVATE inference GTest::gtest_main)
     gtest_discover_tests(test_mapped_file)
