@@ -4,11 +4,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <initializer_list>
 #include <limits>
 #include <numeric>
 #include <random>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -453,6 +455,136 @@ TEST_F(GatherTokens, BadLastTokenPreservesPreviousShapeAndAllBufferValues) {
     EXPECT_THROW(gather_tokens(input, 0, workspace), std::out_of_range);
     EXPECT_EQ(workspace.gather_shape, shape);
     EXPECT_TRUE(std::ranges::equal(workspace.gather_buffer.values(), before.values()));
+}
+
+TEST(WeightedScatterAdd, AccumulatesBothRoutingSlotsIntoOriginalRows) {
+    DispatchWorkspace workspace(4, 4);
+    build_dispatch_plan(example_routing(), workspace);
+    Tensor output({4, 2});
+    std::ranges::fill(output.values(), 1.0f);
+
+    // Expert 0 handles tokens 0, 1, 3. Expert 1 adds to tokens 1 and 3.
+    const std::size_t shape0[] = {3, 2};
+    const float rows0[] = {10, -10, 10, 5, 20, 10};
+    const std::size_t shape1[] = {2, 2};
+    const float rows1[] = {0, 15, -10, 20};
+    weighted_scatter_add(TensorView(shape0, rows0), 0, workspace, output);
+    weighted_scatter_add(TensorView(shape1, rows1), 1, workspace, output);
+
+    const float expected[] = {8, -6, 5, 12, 1, 1, 18, 12};
+    for (std::size_t i = 0; i < output.size(); ++i) {
+        EXPECT_FLOAT_EQ(output.values()[i], expected[i]) << "element " << i;
+    }
+}
+
+TEST(WeightedScatterAdd, CombinesGatheredExpertResultsWithReusableBuffers) {
+    DispatchWorkspace workspace(4, 5, 1);
+    build_dispatch_plan(example_routing(), workspace);
+    ExpertWorkspace scratch(4, 1);
+    Tensor input({4, 1});
+    std::iota(input.values().begin(), input.values().end(), 1.0f);
+    Tensor buffer({4, 1});
+    float storage[] = {42, 0, 0, 0, 0, 42};
+    MutableTensorView output(input.get_shape(), std::span{storage}.subspan(1, 4));
+
+    const std::size_t shape[] = {1, 1};
+    const float one[] = {1};
+    const TensorView identity(shape, one);
+    for (std::size_t e = 0; e < workspace.counts.size(); ++e) {
+        const auto tokens = gather_tokens(input, e, workspace);
+        MutableTensorView result(tokens.get_shape(), buffer.values().first(tokens.size()));
+        const float scale[] = {static_cast<float>(e + 1)};
+        const ExpertWeights weights{identity, identity, TensorView(shape, scale)};
+        expert_forward(tokens, weights, scratch, result);
+        weighted_scatter_add(result, e, workspace, output);
+    }
+
+    // Each scalar expert computes (expert ID + 1) * SiLU(x) * x.
+    const float combined_scales[] = {1.6f, 1.6f, 3.2f, 1.1f};
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        const float x = input.values()[i];
+        const float expected = combined_scales[i] * x * x / (1.0f + std::exp(-x));
+        EXPECT_NEAR(output.values()[i], expected, 1e-5f);
+    }
+    EXPECT_EQ(storage[0], 42);
+    EXPECT_EQ(storage[5], 42);
+}
+
+TEST(WeightedScatterAdd, ZeroWeightAndEmptyRangesLeaveResultsUntouched) {
+    DispatchWorkspace workspace(1, 3);
+    RouterOutput routing(1);
+    routing.expert_ids[0] = {0, 1};
+    routing.weights[0] = {1, 0};
+    build_dispatch_plan(routing, workspace);
+    Tensor output({1, 2});
+    std::ranges::fill(output.values(), 5.0f);
+    Tensor expert({1, 2});
+    std::ranges::fill(expert.values(), 10.0f);
+    weighted_scatter_add(expert, 1, workspace, output);
+    weighted_scatter_add(Tensor({0, 2}), 2, workspace, output);
+    EXPECT_EQ(output.values()[0], 5);
+    EXPECT_EQ(output.values()[1], 5);
+
+    DispatchWorkspace empty(0, 2);
+    build_dispatch_plan(RouterOutput(0), empty);
+    Tensor no_tokens({0, 2});
+    EXPECT_NO_THROW(weighted_scatter_add(Tensor({0, 2}), 0, empty, no_tokens));
+}
+
+class ScatterValidation : public ::testing::Test {
+protected:
+    DispatchWorkspace workspace{4, 4};
+    Tensor expert{{2, 2}};
+    Tensor output{{4, 2}};
+
+    void SetUp() override {
+        build_dispatch_plan(example_routing(), workspace);
+        std::ranges::fill(expert.values(), 10.0f);
+        std::ranges::fill(output.values(), 7.0f);
+    }
+
+    void TearDown() override {
+        EXPECT_TRUE(std::ranges::all_of(output.values(), [](float x) { return x == 7.0f; }));
+    }
+};
+
+TEST_F(ScatterValidation, RejectsWrongShapesAndMalformedStorage) {
+    EXPECT_THROW(weighted_scatter_add(Tensor({4}), 1, workspace, output), std::invalid_argument);
+    EXPECT_THROW(weighted_scatter_add(Tensor({3, 2}), 1, workspace, output), std::invalid_argument);
+    EXPECT_THROW(weighted_scatter_add(Tensor({2, 3}), 1, workspace, output), std::invalid_argument);
+    Tensor wrong_batch({3, 2});
+    EXPECT_THROW(weighted_scatter_add(expert, 1, workspace, wrong_batch), std::invalid_argument);
+    Tensor zero_width({4, 0});
+    EXPECT_THROW(weighted_scatter_add(Tensor({2, 0}), 1, workspace, zero_width), std::invalid_argument);
+    const TensorView short_input(expert.get_shape(), expert.values().first(3));
+    EXPECT_THROW(weighted_scatter_add(short_input, 1, workspace, output), std::invalid_argument);
+    MutableTensorView short_output(output.get_shape(), output.values().first(7));
+    EXPECT_THROW(weighted_scatter_add(expert, 1, workspace, short_output), std::invalid_argument);
+}
+
+TEST_F(ScatterValidation, RejectsPartialOverlap) {
+    const TensorView partial(expert.get_shape(), output.values().subspan(1, 4));
+    EXPECT_THROW(weighted_scatter_add(partial, 1, workspace, output), std::invalid_argument);
+}
+
+TEST_F(ScatterValidation, RejectsInvalidExpertAndDamagedPlan) {
+    EXPECT_THROW(weighted_scatter_add(expert, workspace.counts.size(), workspace, output), std::out_of_range);
+    workspace.offsets[2] = workspace.offsets[1] - 1;
+    EXPECT_THROW(weighted_scatter_add(expert, 1, workspace, output), std::invalid_argument);
+    workspace.offsets.clear();
+    EXPECT_THROW(weighted_scatter_add(expert, 1, workspace, output), std::invalid_argument);
+}
+
+TEST_F(ScatterValidation, RejectsBadFinalAssignmentBeforeAnyWrites) {
+    auto& last = workspace.assignments[workspace.offsets[2] - 1];
+    last.token_index = 4;
+    EXPECT_THROW(weighted_scatter_add(expert, 1, workspace, output), std::out_of_range);
+    last.token_index = 3;
+    for (float weight : {-0.1f, 1.1f, std::numeric_limits<float>::infinity(),
+                         std::numeric_limits<float>::quiet_NaN()}) {
+        last.weight = weight;
+        EXPECT_THROW(weighted_scatter_add(expert, 1, workspace, output), std::invalid_argument);
+    }
 }
 
 }  // namespace

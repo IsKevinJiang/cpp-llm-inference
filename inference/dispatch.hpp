@@ -81,6 +81,32 @@ inline void validate(const RouterOutput& routing, const DispatchWorkspace& works
     }
 }
 
+inline std::span<const TokenAssignment> expert_assignments(
+    const DispatchWorkspace& workspace, std::size_t expert_id, std::size_t num_tokens) {
+    const auto num_experts = workspace.counts.size();
+    if (num_experts < 2 || workspace.offsets.size() != num_experts + 1) {
+        throw std::invalid_argument("dispatch requires consistent expert counts and offsets");
+    }
+    if (expert_id >= num_experts) {
+        throw std::out_of_range("dispatch expert ID is outside the workspace");
+    }
+    // A top-2 plan has exactly two active assignments per input row.
+    if (num_tokens > workspace.assignments.size() / 2 || workspace.offsets.front() != 0 ||
+        workspace.offsets.back() != 2 * num_tokens) {
+        throw std::invalid_argument("dispatch plan does not match the token count");
+    }
+
+    const auto start = workspace.offsets[expert_id];
+    const auto end = workspace.offsets[expert_id + 1];
+    if (start > end || end > workspace.offsets.back() || end - start != workspace.counts[expert_id]) {
+        throw std::invalid_argument("inconsistent assignment range for the selected expert");
+    }
+    if (end - start > num_tokens) {
+        throw std::invalid_argument("an expert cannot have more assignments than tokens");
+    }
+    return std::span<const TokenAssignment>(workspace.assignments).subspan(start, end - start);
+}
+
 inline void validate_gather(const TensorInput auto& input, std::size_t expert_id,
                             const DispatchWorkspace& workspace) {
     const auto [num_tokens, hidden_dim] = expert_detail::matrix_shape(input, "gather input");
@@ -92,30 +118,12 @@ inline void validate_gather(const TensorInput auto& input, std::size_t expert_id
         throw std::invalid_argument("gather input must not overlap the gather buffer");
     }
 
-    const auto num_experts = workspace.counts.size();
-    if (num_experts < 2 || workspace.offsets.size() != num_experts + 1) {
-        throw std::invalid_argument("gather requires consistent expert counts and offsets");
+    const auto assignments = expert_assignments(workspace, expert_id, num_tokens);
+    if (assignments.size() > capacity) {
+        throw std::invalid_argument("too many assignments for the gather buffer");
     }
-    if (expert_id >= num_experts) {
-        throw std::out_of_range("gather expert ID is outside the workspace");
-    }
-    // A top-2 plan has exactly two active assignments per input row.
-    if (num_tokens > workspace.assignments.size() / 2 || workspace.offsets.front() != 0 ||
-        workspace.offsets.back() != 2 * num_tokens) {
-        throw std::invalid_argument("dispatch plan does not match the gather input");
-    }
-
-    const auto start = workspace.offsets[expert_id];
-    const auto end = workspace.offsets[expert_id + 1];
-    if (start > end || end > workspace.offsets.back() || end - start != workspace.counts[expert_id]) {
-        throw std::invalid_argument("inconsistent assignment range for the selected expert");
-    }
-    if (end - start > capacity || end - start > num_tokens) {
-        throw std::invalid_argument("too many assignments for the gather buffer or input");
-    }
-
-    for (std::size_t pos = start; pos < end; ++pos) {
-        if (workspace.assignments[pos].token_index >= num_tokens) {
+    for (const auto& assignment : assignments) {
+        if (assignment.token_index >= num_tokens) {
             throw std::out_of_range("gather token index is outside the input");
         }
     }
@@ -173,4 +181,37 @@ inline TensorView gather_tokens(const TensorInput auto& input, std::size_t exper
     workspace.gather_shape = {count, hidden_dim};
     const auto gathered_values = workspace.gather_buffer.values().first(count * hidden_dim);
     return TensorView(workspace.gather_shape, gathered_values);
+}
+
+inline void weighted_scatter_add(const TensorInput auto& expert_output, std::size_t expert_id, const DispatchWorkspace& workspace, TensorOutput auto& output) {
+    const auto [num_tokens, hidden_dim] = expert_detail::matrix_shape(output, "scatter output");
+    const auto assignments = dispatch_detail::expert_assignments(workspace, expert_id, num_tokens);
+    const auto expert_shape = expert_detail::matrix_shape(expert_output, "expert output");
+    if (hidden_dim == 0 || expert_shape != std::array{assignments.size(), hidden_dim}) {
+        throw std::invalid_argument("expert output must have one row per assignment and match the hidden width");
+    }
+
+    const std::span<const float> expert_values = expert_output.values();
+    auto output_values = output.values();
+    if (tensor_detail::overlaps(expert_values, output_values)) {
+        throw std::invalid_argument("scatter output must not overlap expert output");
+    }
+
+    for (const auto& [token_index, weight] : assignments) {
+        if (token_index >= num_tokens) {
+            throw std::out_of_range("scatter token index is outside the output");
+        }
+        if (!std::isfinite(weight) || weight < 0.0f || weight > 1.0f) {
+            throw std::invalid_argument("scatter weights must be finite and in [0, 1]");
+        }
+    }
+
+    for (std::size_t i = 0; i < assignments.size(); ++i) {
+        const auto& [token_index, weight] = assignments[i];
+        const std::size_t src_offset = i * hidden_dim;
+        const std::size_t dst_offset = token_index * hidden_dim;
+        for (std::size_t j = 0; j < hidden_dim; ++j) {
+            output_values[dst_offset + j] += weight * expert_values[src_offset + j];
+        }
+    }
 }
