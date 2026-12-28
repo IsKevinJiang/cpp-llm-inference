@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <initializer_list>
 #include <limits>
+#include <numeric>
 #include <random>
 #include <stdexcept>
 #include <vector>
@@ -295,6 +296,163 @@ TEST_F(DispatchValidation, RejectsWeightsThatDoNotSumToOne) {
     expect_rejected(routing, plan);
     routing.weights.back() = {0.5f, 0.6f};
     expect_rejected(routing, plan);
+}
+
+class GatherTokens : public ::testing::Test {
+protected:
+    Tensor input{{4, 3}};
+    DispatchWorkspace workspace{6, 5, 3};
+
+    void SetUp() override {
+        std::iota(input.values().begin(), input.values().end(), 1.0f);
+        build_dispatch_plan(example_routing(), workspace);
+    }
+};
+
+TEST_F(GatherTokens, CopiesUnweightedRowsInDispatchOrderFromBothRoutingSlots) {
+    // Expert 1 is token 1's first choice and token 3's second choice.
+    const auto gathered = gather_tokens(input, 1, workspace);
+    const std::size_t shape[] = {2, 3};
+    const float rows[] = {4, 5, 6, 10, 11, 12};
+    EXPECT_TRUE(std::ranges::equal(gathered.get_shape(), shape));
+    EXPECT_TRUE(std::ranges::equal(gathered.values(), rows));
+    EXPECT_EQ(gathered.get_shape().data(), workspace.gather_shape.data());
+    EXPECT_EQ(gathered.values().data(), workspace.gather_buffer.values().data());
+}
+
+TEST_F(GatherTokens, ReusesBufferAndExposesOnlyActiveRowsForViewInput) {
+    const TensorView view(input.get_shape(), input.values());
+    const auto* buffer = workspace.gather_buffer.values().data();
+    const auto first = gather_tokens(view, 0, workspace);
+    const float rows[] = {1, 2, 3, 4, 5, 6, 10, 11, 12};
+    ASSERT_TRUE(std::ranges::equal(first.values(), rows));
+
+    const auto next = gather_tokens(view, 3, workspace);
+    const std::size_t shape[] = {1, 3};
+    const float row[] = {7, 8, 9};
+    EXPECT_TRUE(std::ranges::equal(next.get_shape(), shape));
+    EXPECT_TRUE(std::ranges::equal(next.values(), row));
+    EXPECT_EQ(next.values().data(), buffer);
+}
+
+TEST_F(GatherTokens, ReturnsEmptyViewForUnusedExpertAfterNonemptyGather) {
+    gather_tokens(input, 0, workspace);
+    const auto empty = gather_tokens(input, 4, workspace);
+    const std::size_t shape[] = {0, 3};
+    EXPECT_TRUE(std::ranges::equal(empty.get_shape(), shape));
+    EXPECT_TRUE(empty.values().empty());
+}
+
+TEST(GatherBoundary, AcceptsEmptyBatchWithZeroCapacity) {
+    DispatchWorkspace workspace(0, 2, 512);
+    build_dispatch_plan(RouterOutput(0), workspace);
+    const Tensor input({0, 512});
+    const auto empty = gather_tokens(input, 1, workspace);
+    const std::size_t shape[] = {0, 512};
+    EXPECT_TRUE(std::ranges::equal(empty.get_shape(), shape));
+    EXPECT_TRUE(empty.values().empty());
+}
+
+TEST(GatherBoundary, HandlesEveryTokenRoutedToLastExpertAtModelDimensions) {
+    constexpr std::size_t tokens = 2048;
+    Tensor input({tokens, 512});
+    std::iota(input.values().begin(), input.values().end(), 1.0f);
+    RouterOutput routing(tokens);
+    routing.expert_ids.assign(tokens, {0, 31});
+    routing.weights.assign(tokens, {1.0f, 0.0f});
+    DispatchWorkspace workspace(tokens, 32, 512);
+    build_dispatch_plan(routing, workspace);
+
+    const auto gathered = gather_tokens(input, 31, workspace);
+    EXPECT_TRUE(std::ranges::equal(gathered.get_shape(), input.get_shape()));
+    EXPECT_TRUE(std::ranges::equal(gathered.values(), input.values()));
+}
+
+TEST_F(GatherTokens, RejectsInvalidExpertBeforeIndexingOffsets) {
+    EXPECT_THROW(gather_tokens(input, workspace.counts.size(), workspace), std::out_of_range);
+    EXPECT_THROW(gather_tokens(input, std::numeric_limits<std::size_t>::max(), workspace), std::out_of_range);
+}
+
+TEST_F(GatherTokens, RejectsWrongInputRankAndHiddenDimension) {
+    EXPECT_THROW(gather_tokens(Tensor({}), 0, workspace), std::invalid_argument);
+    EXPECT_THROW(gather_tokens(Tensor({12}), 0, workspace), std::invalid_argument);
+    EXPECT_THROW(gather_tokens(Tensor({1, 4, 3}), 0, workspace), std::invalid_argument);
+    EXPECT_THROW(gather_tokens(Tensor({4, 2}), 0, workspace), std::invalid_argument);
+    workspace.gather_buffer = Tensor({6, 0});
+    EXPECT_THROW(gather_tokens(Tensor({4, 0}), 0, workspace), std::invalid_argument);
+}
+
+TEST_F(GatherTokens, RejectsMalformedViewsIncludingOverflowingShapes) {
+    const TensorView short_view(input.get_shape(), input.values().first(11));
+    EXPECT_THROW(gather_tokens(short_view, 0, workspace), std::invalid_argument);
+    const float extra[13] = {};
+    EXPECT_THROW(gather_tokens(TensorView(input.get_shape(), extra), 0, workspace), std::invalid_argument);
+    // Multiplication would wrap to zero for a naive storage check.
+    const std::size_t huge[] = {4, std::numeric_limits<std::size_t>::max() / 2 + 1};
+    EXPECT_THROW(gather_tokens(TensorView(huge, {}), 0, workspace), std::invalid_argument);
+}
+
+TEST_F(GatherTokens, RejectsInputWithDifferentTokenCountFromPlan) {
+    EXPECT_THROW(gather_tokens(Tensor({3, 3}), 0, workspace), std::invalid_argument);
+    EXPECT_THROW(gather_tokens(Tensor({5, 3}), 0, workspace), std::invalid_argument);
+    DispatchWorkspace unplanned(4, 5, 3);
+    EXPECT_THROW(gather_tokens(input, 0, unplanned), std::invalid_argument);
+}
+
+TEST_F(GatherTokens, RejectsMissingMalformedOrUndersizedBuffer) {
+    DispatchWorkspace plan_only(4, 4);
+    build_dispatch_plan(example_routing(), plan_only);
+    EXPECT_THROW(gather_tokens(input, 0, plan_only), std::invalid_argument);
+    workspace.gather_buffer = Tensor({18});
+    EXPECT_THROW(gather_tokens(input, 0, workspace), std::invalid_argument);
+    workspace.gather_buffer = Tensor({2, 3});
+    EXPECT_THROW(gather_tokens(input, 0, workspace), std::invalid_argument);
+}
+
+TEST_F(GatherTokens, RejectsOverlappingTensorAndPartialView) {
+    workspace.gather_buffer = Tensor({4, 3});
+    EXPECT_THROW(gather_tokens(workspace.gather_buffer, 1, workspace), std::invalid_argument);
+    workspace.gather_buffer = Tensor({6, 3});
+    const TensorView partial(input.get_shape(), workspace.gather_buffer.values().subspan(1, input.size()));
+    EXPECT_THROW(gather_tokens(partial, 1, workspace), std::invalid_argument);
+}
+
+TEST_F(GatherTokens, RejectsInconsistentPlanStorage) {
+    workspace.assignments.resize(7);
+    EXPECT_THROW(gather_tokens(input, 3, workspace), std::invalid_argument);
+    workspace.assignments.resize(8);
+    workspace.offsets.front() = 1;
+    EXPECT_THROW(gather_tokens(input, 0, workspace), std::invalid_argument);
+    workspace.offsets.clear();
+    EXPECT_THROW(gather_tokens(input, 0, workspace), std::invalid_argument);
+}
+
+TEST_F(GatherTokens, RejectsReversedOutOfBoundsOrInconsistentExpertRange) {
+    workspace.offsets[2] = 2;
+    EXPECT_THROW(gather_tokens(input, 1, workspace), std::invalid_argument);
+    workspace.offsets[2] = 5;
+    workspace.counts[1] = 1;
+    EXPECT_THROW(gather_tokens(input, 1, workspace), std::invalid_argument);
+    workspace.offsets[4] = 9;
+    workspace.counts[3] = 2;
+    EXPECT_THROW(gather_tokens(input, 3, workspace), std::invalid_argument);
+}
+
+TEST_F(GatherTokens, RejectsMoreAssignmentsThanTokensForOneExpert) {
+    workspace.offsets[1] = 5;
+    workspace.counts[0] = 5;
+    EXPECT_THROW(gather_tokens(input, 0, workspace), std::invalid_argument);
+}
+
+TEST_F(GatherTokens, BadLastTokenPreservesPreviousShapeAndAllBufferValues) {
+    gather_tokens(input, 3, workspace);
+    const auto shape = workspace.gather_shape;
+    const auto before = workspace.gather_buffer;
+    workspace.assignments[workspace.offsets[1] - 1].token_index = 4;
+
+    EXPECT_THROW(gather_tokens(input, 0, workspace), std::out_of_range);
+    EXPECT_EQ(workspace.gather_shape, shape);
+    EXPECT_TRUE(std::ranges::equal(workspace.gather_buffer.values(), before.values()));
 }
 
 }  // namespace
