@@ -16,7 +16,7 @@ inline bool matches_storage(std::size_t rows, std::size_t cols, std::size_t coun
 
 }
 
-inline void linear(const TensorInput auto& input, const TensorInput auto& weights, Tensor& output) {
+inline void linear(const TensorInput auto& input, const TensorInput auto& weights, TensorOutput auto& output) {
     const auto input_shape = input.get_shape();
     const auto weight_shape = weights.get_shape();
     const auto output_shape = output.get_shape();

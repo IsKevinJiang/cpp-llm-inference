@@ -7,7 +7,7 @@
 #include <cstddef>
 #include <stdexcept>
 
-inline void swiglu(const TensorInput auto& gate, const TensorInput auto& up, Tensor& output) {
+inline void swiglu(const TensorInput auto& gate, const TensorInput auto& up, TensorOutput auto& output) {
     const auto shape = output.get_shape();
     if (!std::ranges::equal(gate.get_shape(), shape) || !std::ranges::equal(up.get_shape(), shape)) {
         throw std::invalid_argument("SwiGLU gate, up, and output must have identical shapes");

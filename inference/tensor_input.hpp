@@ -8,7 +8,10 @@
 #include <span>
 
 template <typename T>
-concept TensorInput = std::same_as<T, Tensor> || std::same_as<T, TensorView>;
+concept TensorInput = std::same_as<T, Tensor> || std::same_as<T, TensorView> || std::same_as<T, MutableTensorView>;
+
+template <typename T>
+concept TensorOutput = std::same_as<T, Tensor> || std::same_as<T, MutableTensorView>;
 
 namespace tensor_detail {
 
