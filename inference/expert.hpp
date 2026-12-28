@@ -23,10 +23,10 @@ struct ExpertWorkspace {
     Tensor up;
     Tensor activated;
 
-    ExpertWorkspace(std::size_t num_tokens, std::size_t intermediate_dim)
-        : gate({num_tokens, intermediate_dim}),
-          up({num_tokens, intermediate_dim}),
-          activated({num_tokens, intermediate_dim}) {}
+    ExpertWorkspace(std::size_t max_tokens, std::size_t intermediate_dim)
+        : gate({max_tokens, intermediate_dim}),
+          up({max_tokens, intermediate_dim}),
+          activated({max_tokens, intermediate_dim}) {}
 };
 
 namespace expert_detail {
@@ -43,7 +43,7 @@ inline std::array<std::size_t, 2> matrix_shape(const TensorInput auto& matrix, c
 }
 
 inline void validate(const TensorInput auto& input, const ExpertWeights& weights,
-                     const ExpertWorkspace& workspace, const Tensor& output) {
+                     const ExpertWorkspace& workspace, const TensorOutput auto& output) {
     const auto input_shape = matrix_shape(input, "expert input");
     const auto gate_shape = matrix_shape(weights.gate_proj, "gate projection");
     const auto [num_tokens, hidden_dim] = input_shape;
@@ -61,12 +61,18 @@ inline void validate(const TensorInput auto& input, const ExpertWeights& weights
         throw std::invalid_argument("expert output shape must match the input");
     }
 
-    const std::array scratch_shape{num_tokens, intermediate_dim};
-    if (matrix_shape(workspace.gate, "gate buffer") != scratch_shape ||
-        matrix_shape(workspace.up, "up buffer") != scratch_shape ||
-        matrix_shape(workspace.activated, "activation buffer") != scratch_shape) {
-        throw std::invalid_argument("expert workspace buffers must have shape [tokens, intermediate]");
-    }
+    const auto validate_buffer = [&](const Tensor& buffer, const char* name) {
+        const auto [capacity, width] = matrix_shape(buffer, name);
+        if (capacity < num_tokens || width != intermediate_dim) {
+            throw std::invalid_argument(std::string(name) + " has too few rows or the wrong intermediate width");
+        }
+        if (tensor_detail::overlaps(output.values(), buffer.values())) {
+            throw std::invalid_argument(std::string("expert output must not overlap the ") + name);
+        }
+    };
+    validate_buffer(workspace.gate, "gate buffer");
+    validate_buffer(workspace.up, "up buffer");
+    validate_buffer(workspace.activated, "activation buffer");
 
     const std::span<const float> sources[] = {
         input.values(), weights.gate_proj.values(), weights.up_proj.values(), weights.down_proj.values()
@@ -79,19 +85,25 @@ inline void validate(const TensorInput auto& input, const ExpertWeights& weights
             throw std::invalid_argument("expert workspace and output must not overlap input or weights");
         }
     }
-    if (&output == &workspace.gate || &output == &workspace.up || &output == &workspace.activated) {
-        throw std::invalid_argument("expert output must be separate from the workspace");
-    }
 }
 
 }
 
 inline void expert_forward(const TensorInput auto& input, const ExpertWeights& weights,
-                           ExpertWorkspace& workspace, Tensor& output) {
+                           ExpertWorkspace& workspace, TensorOutput auto& output) {
     expert_detail::validate(input, weights, workspace, output);
 
-    linear(input, weights.gate_proj, workspace.gate);
-    linear(input, weights.up_proj, workspace.up);
-    swiglu(workspace.gate, workspace.up, workspace.activated);
-    linear(workspace.activated, weights.down_proj, output);
+    const std::size_t num_tokens = input.get_shape()[0];
+    const std::size_t intermediate_dim = weights.gate_proj.get_shape()[0];
+    const std::array<std::size_t, 2> active_shape{num_tokens, intermediate_dim};
+    const std::size_t active_elements = num_tokens * intermediate_dim;
+
+    MutableTensorView gate_view(active_shape, workspace.gate.values().first(active_elements));
+    MutableTensorView up_view(active_shape, workspace.up.values().first(active_elements));
+    MutableTensorView activated_view(active_shape, workspace.activated.values().first(active_elements));
+
+    linear(input, weights.gate_proj, gate_view);
+    linear(input, weights.up_proj, up_view);
+    swiglu(gate_view, up_view, activated_view);
+    linear(activated_view, weights.down_proj, output);
 }

@@ -98,6 +98,36 @@ TEST_F(ExpertTest, ReusesBuffersForDifferentExpertsAndBorrowedTokens) {
     EXPECT_EQ(output.values().data(), output_data);
 }
 
+TEST_F(ExpertTest, ReusesWorkspaceForFewerTokensWithoutWritingInactiveRows) {
+    expert_forward(input, weights, workspace, output);
+    const auto before = workspace;
+    std::ranges::fill(output.values(), 42.0f);
+
+    // Process just the second token using the first row of each buffer.
+    const std::size_t shape[] = {1, 3};
+    const TensorView token(shape, input.values().last(3));
+    MutableTensorView result(shape, output.values().first(3));
+    expert_forward(token, weights, workspace, result);
+
+    expect_close(output, {-0.93547273f, -13.960989f, 0.80800283f, 42, 42, 42});
+    for (auto member : {&ExpertWorkspace::gate, &ExpertWorkspace::up, &ExpertWorkspace::activated}) {
+        const auto rows = (workspace.*member).values();
+        const auto previous = (before.*member).values();
+        ASSERT_EQ(rows.size(), 8u);
+        EXPECT_TRUE(std::ranges::equal(rows.first(4), previous.last(4)));
+        EXPECT_TRUE(std::ranges::equal(rows.last(4), previous.last(4)));
+    }
+}
+
+TEST_F(ExpertTest, EmptyBatchLeavesPreallocatedWorkspaceUntouched) {
+    const auto before = workspace;
+    Tensor result({0, 3});
+    expert_forward(Tensor({0, 3}), weights, workspace, result);
+    expect_unchanged(workspace.gate, before.gate);
+    expect_unchanged(workspace.up, before.up);
+    expect_unchanged(workspace.activated, before.activated);
+}
+
 TEST(ExpertForward, HandlesSingleTokenAtBothModelForgeWidths) {
     constexpr std::size_t hidden = 512;
     for (const std::size_t width : {768u, 2048u}) {
