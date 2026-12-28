@@ -3,20 +3,21 @@
 #include <cstddef>
 #include <span>
 
-class TensorView {
+template <typename T>
+class BasicTensorView {
 private:
     std::span<const std::size_t> shape_;
-    std::span<const float> data_;
+    std::span<T> data_;
 
 public:
-    explicit TensorView(std::span<const std::size_t> shape, std::span<const float> data) noexcept
+    explicit BasicTensorView(std::span<const std::size_t> shape, std::span<T> data) noexcept
         : shape_(shape), data_(data) {}
 
     std::span<const std::size_t> get_shape() const noexcept {
         return shape_;
     }
 
-    std::span<const float> values() const noexcept {
+    std::span<T> values() const noexcept {
         return data_;
     }
 
@@ -24,3 +25,6 @@ public:
         return data_.size();
     }
 };
+
+using TensorView = BasicTensorView<const float>;
+using MutableTensorView = BasicTensorView<float>;
