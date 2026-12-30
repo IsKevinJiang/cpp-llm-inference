@@ -77,6 +77,10 @@ if(BUILD_TESTING)
     target_link_libraries(test_moe PRIVATE inference GTest::gtest_main)
     gtest_discover_tests(test_moe)
 
+    add_executable(test_rope tests/test_rope.cpp)
+    target_link_libraries(test_rope PRIVATE inference GTest::gtest_main)
+    gtest_discover_tests(test_rope)
+
     add_executable(test_mapped_file tests/test_mapped_file.cpp)
     target_link_libraries(test_mapped_file PRIVATE inference GTest::gtest_main)
     gtest_discover_tests(test_mapped_file)
