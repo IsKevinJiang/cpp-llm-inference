@@ -85,6 +85,10 @@ if(BUILD_TESTING)
     target_link_libraries(test_sdpa PRIVATE inference GTest::gtest_main)
     gtest_discover_tests(test_sdpa)
 
+    add_executable(test_mla tests/test_mla.cpp)
+    target_link_libraries(test_mla PRIVATE inference GTest::gtest_main)
+    gtest_discover_tests(test_mla)
+
     add_executable(test_mapped_file tests/test_mapped_file.cpp)
     target_link_libraries(test_mapped_file PRIVATE inference GTest::gtest_main)
     gtest_discover_tests(test_mapped_file)
