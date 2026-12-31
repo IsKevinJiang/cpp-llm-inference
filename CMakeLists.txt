@@ -110,4 +110,7 @@ if(BUILD_BENCHMARKS)
 
     add_executable(benchmark_matmul benchmarks/benchmark_matmul.cpp)
     target_link_libraries(benchmark_matmul PRIVATE inference benchmark::benchmark_main)
+
+    add_executable(benchmark_mla benchmarks/benchmark_mla.cpp)
+    target_link_libraries(benchmark_mla PRIVATE inference benchmark::benchmark_main)
 endif()
